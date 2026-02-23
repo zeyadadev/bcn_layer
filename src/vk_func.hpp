@@ -64,11 +64,30 @@ BCnLayer_GetDeviceQueue(VkDevice device,
                         uint32_t queueIndex,
                         VkQueue *pQueue);
 
+void VKAPI_CALL
+BCnLayer_GetDeviceQueue2(VkDevice device,
+                         const VkDeviceQueueInfo2 *pQueueInfo,
+                         VkQueue *pQueue);
+
 VkResult VKAPI_CALL
 BCnLayer_QueueSubmit(VkQueue queue,
                      uint32_t submitInfoCount,
                      const VkSubmitInfo *pSubmitInfos,
                      VkFence fence);
+
+VkResult VKAPI_CALL
+BCnLayer_QueueSubmit2(VkQueue queue,
+                      uint32_t submitInfoCount,
+                      const VkSubmitInfo2 *pSubmits,
+                      VkFence fence);
+
+#ifdef VK_KHR_synchronization2
+VkResult VKAPI_CALL
+BCnLayer_QueueSubmit2KHR(VkQueue queue,
+                         uint32_t submitInfoCount,
+                         const VkSubmitInfo2KHR *pSubmits,
+                         VkFence fence);
+#endif
 
 VkResult VKAPI_CALL
 BCnLayer_CreateFence(VkDevice device,

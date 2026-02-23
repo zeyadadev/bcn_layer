@@ -3,6 +3,7 @@
 #include "vulkan/vk_layer.h"
 
 #include <unistd.h>
+#include <cmath>
 
 std::unordered_map<void *, VkLayerInstanceDispatchTable> instanceDispatch;
 std::unordered_map<void *, VkInstance> instanceMap;
@@ -18,6 +19,29 @@ std::mutex global_lock;
 #define GETPROCADDR(func) \
 if (!strcmp(pName, "vk" #func)) \
 	return (PFN_vkVoidFunction)&BCnLayer_##func;
+
+static PFN_vkGetPhysicalDeviceFormatProperties2
+get_format_properties2_proc(VkPhysicalDevice physicalDevice)
+{
+	void *key = GetKey(physicalDevice);
+
+	auto dispatchIt = instanceDispatch.find(key);
+	auto instanceIt = instanceMap.find(key);
+	if (dispatchIt == instanceDispatch.end() || instanceIt == instanceMap.end())
+		return nullptr;
+
+	PFN_vkGetPhysicalDeviceFormatProperties2 getFormatProperties2 =
+		(PFN_vkGetPhysicalDeviceFormatProperties2)dispatchIt->second.GetInstanceProcAddr(
+			instanceIt->second, "vkGetPhysicalDeviceFormatProperties2");
+
+	if (!getFormatProperties2) {
+		getFormatProperties2 =
+			(PFN_vkGetPhysicalDeviceFormatProperties2)dispatchIt->second.GetInstanceProcAddr(
+				instanceIt->second, "vkGetPhysicalDeviceFormatProperties2KHR");
+	}
+
+	return getFormatProperties2;
+}
 
 struct device *
 get_device(VkDevice device)
@@ -360,6 +384,88 @@ BCnLayer_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
    }
 }
 
+VKAPI_ATTR void VKAPI_CALL
+BCnLayer_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
+                                            VkFormat format,
+                                            VkFormatProperties2* pFormatProperties)
+{
+	scoped_lock l(global_lock);
+
+	if (!pFormatProperties)
+		return;
+
+	PFN_vkGetPhysicalDeviceFormatProperties2 getFormatProperties2 = get_format_properties2_proc(physicalDevice);
+
+	if (getFormatProperties2) {
+		getFormatProperties2(physicalDevice, format, pFormatProperties);
+	}
+	else {
+		instanceDispatch[GetKey(physicalDevice)].GetPhysicalDeviceFormatProperties(
+			physicalDevice, format, &pFormatProperties->formatProperties);
+	}
+
+	VkPhysicalDeviceProperties2 props2 = propertiesMap[GetKey(physicalDevice)];
+	VkPhysicalDeviceDriverProperties driverProps = driverPropertiesMap[GetKey(physicalDevice)];
+
+	switch (format) {
+		case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+		case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+		case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+		case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+		case VK_FORMAT_BC2_UNORM_BLOCK:
+		case VK_FORMAT_BC2_SRGB_BLOCK:
+		case VK_FORMAT_BC3_UNORM_BLOCK:
+		case VK_FORMAT_BC3_SRGB_BLOCK:
+			if (bcn_compute_auto && driverProps.driverID == VK_DRIVER_ID_SAMSUNG_PROPRIETARY)
+				break;
+		case VK_FORMAT_BC4_UNORM_BLOCK:
+		case VK_FORMAT_BC4_SNORM_BLOCK:
+		case VK_FORMAT_BC5_UNORM_BLOCK:
+		case VK_FORMAT_BC5_SNORM_BLOCK:
+		case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+		case VK_FORMAT_BC6H_SFLOAT_BLOCK:
+		case VK_FORMAT_BC7_UNORM_BLOCK:
+		case VK_FORMAT_BC7_SRGB_BLOCK:
+			if (bcn_compute_auto && ((driverProps.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && props2.properties.driverVersion > VK_MAKE_VERSION(512, 530, 0)) ||
+			                         driverProps.driverID == VK_DRIVER_ID_MESA_TURNIP))
+			{
+				break;
+			}
+
+			pFormatProperties->formatProperties.optimalTilingFeatures |=
+				VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+				VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+				VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+				VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+			return;
+		default:
+			break;
+	}
+}
+
+VKAPI_ATTR void VKAPI_CALL
+BCnLayer_GetPhysicalDeviceFormatProperties2KHR(VkPhysicalDevice physicalDevice,
+                                               VkFormat format,
+                                               VkFormatProperties2* pFormatProperties)
+{
+	BCnLayer_GetPhysicalDeviceFormatProperties2(physicalDevice, format, pFormatProperties);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+BCnLayer_GetPhysicalDeviceFeatures2KHR(VkPhysicalDevice physicalDevice,
+                                       VkPhysicalDeviceFeatures2 *pFeatures)
+{
+	BCnLayer_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+BCnLayer_GetPhysicalDeviceImageFormatProperties2KHR(VkPhysicalDevice physicalDevice,
+                                                    const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
+                                                    VkImageFormatProperties2* pImageFormatProperties)
+{
+	return BCnLayer_GetPhysicalDeviceImageFormatProperties2(physicalDevice, pImageFormatInfo, pImageFormatProperties);
+}
+
 VK_LAYER_EXPORT VkResult VKAPI_CALL
 BCnLayer_CreateDevice(VkPhysicalDevice physicalDevice,
 					  const VkDeviceCreateInfo *pCreateInfo,
@@ -414,7 +520,7 @@ BCnLayer_CreateDevice(VkPhysicalDevice physicalDevice,
     	return result;
     }
 
-    VkLayerDispatchTable table;
+    VkLayerDispatchTable table{};
     table.GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)gdpa(*pDevice, "vkGetDeviceProcAddr");
     table.DestroyDevice = (PFN_vkDestroyDevice)gdpa(*pDevice, "vkDestroyDevice");
     table.AllocateMemory = (PFN_vkAllocateMemory)gdpa(*pDevice, "vkAllocateMemory");
@@ -456,6 +562,10 @@ BCnLayer_CreateDevice(VkPhysicalDevice physicalDevice,
     table.DestroyPipelineLayout = (PFN_vkDestroyPipelineLayout)gdpa(*pDevice, "vkDestroyPipelineLayout");
     table.DestroyPipeline = (PFN_vkDestroyPipeline)gdpa(*pDevice, "vkDestroyPipeline");
     table.DestroyShaderModule = (PFN_vkDestroyShaderModule)gdpa(*pDevice, "vkDestroyShaderModule");
+    PFN_vkGetDeviceQueue2 getDeviceQueue2 = (PFN_vkGetDeviceQueue2)gdpa(*pDevice, "vkGetDeviceQueue2");
+#ifdef VK_KHR_synchronization2
+    PFN_vkQueueSubmit2KHR queueSubmit2KHR = (PFN_vkQueueSubmit2KHR)gdpa(*pDevice, "vkQueueSubmit2KHR");
+#endif
 
     uint32_t queueCount;
     VkQueue queue;
@@ -483,6 +593,10 @@ BCnLayer_CreateDevice(VkPhysicalDevice physicalDevice,
     device->features = featuresMap[GetKey(physicalDevice)];
     device->compute_bcn_auto = bcn_compute_auto;
     device->table = table;
+    device->GetDeviceQueue2 = getDeviceQueue2;
+#ifdef VK_KHR_synchronization2
+    device->QueueSubmit2KHR = queueSubmit2KHR;
+#endif
     device->memoryIndex = memoryIndex;
     device->queue = queue;
     device->alloc = pAllocator;
@@ -545,7 +659,12 @@ BCnLayer_GetDeviceProcAddr(VkDevice device,
 	GETPROCADDR(FreeCommandBuffers);
 	GETPROCADDR(CmdCopyBufferToImage);
 	GETPROCADDR(GetDeviceQueue);
+	GETPROCADDR(GetDeviceQueue2);
 	GETPROCADDR(QueueSubmit);
+	GETPROCADDR(QueueSubmit2);
+#ifdef VK_KHR_synchronization2
+	GETPROCADDR(QueueSubmit2KHR);
+#endif
 	GETPROCADDR(CreateFence);
 	GETPROCADDR(DestroyFence);
 	GETPROCADDR(WaitForFences);
@@ -568,9 +687,13 @@ BCnLayer_GetInstanceProcAddr(VkInstance instance,
 	GETPROCADDR(EnumeratePhysicalDevices)
 	GETPROCADDR(GetPhysicalDeviceFeatures);
 	GETPROCADDR(GetPhysicalDeviceFormatProperties);
+	GETPROCADDR(GetPhysicalDeviceFormatProperties2);
+	GETPROCADDR(GetPhysicalDeviceFormatProperties2KHR);
 	GETPROCADDR(GetPhysicalDeviceImageFormatProperties);
 	GETPROCADDR(GetPhysicalDeviceImageFormatProperties2);
+	GETPROCADDR(GetPhysicalDeviceImageFormatProperties2KHR);
 	GETPROCADDR(GetPhysicalDeviceFeatures2);
+	GETPROCADDR(GetPhysicalDeviceFeatures2KHR);
 	GETPROCADDR(DestroyInstance);
 	GETPROCADDR(CreateDevice);
 

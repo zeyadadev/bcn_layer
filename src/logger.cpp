@@ -1,4 +1,8 @@
 #include "logger.hpp"
+#include <cstdint>
+#include <cstring>
+#include <cstdlib>
+#include <cstdio>
 
 namespace Logger {
 	static struct bcn_layer_log bcn_layer_log_options[] = {
@@ -7,7 +11,7 @@ namespace Logger {
 	    {"", 0}
 	};
 	
-	uint64_t bcn_layer_log_mask;
+	uint64_t bcn_layer_log_mask = 0;
 
 	static unsigned long long get_debug_flag(const char *option) {
     	int index = 0;

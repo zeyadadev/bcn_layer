@@ -41,6 +41,10 @@ struct device {
 	VkPhysicalDeviceDriverProperties driverProps;
 	bool compute_bcn_auto;
 	VkLayerDispatchTable table;
+	PFN_vkGetDeviceQueue2 GetDeviceQueue2;
+#ifdef VK_KHR_synchronization2
+	PFN_vkQueueSubmit2KHR QueueSubmit2KHR;
+#endif
 	VkPipeline s3tcPipeline;
 	VkPipeline rgtcPipeline;
 	VkPipeline bc6Pipeline;

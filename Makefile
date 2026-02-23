@@ -1,10 +1,37 @@
 CXX := g++
 CXXFLAGS := -std=c++17 -fPIC
 LDFLAGS := -shared
-PREFIX := /usr
-JSON := libbcn_layer.json
-JSON_INSTALL := $(PREFIX)/share/vulkan/implicit_layer.d
-INSTALL := $(PREFIX)/lib/x86_64-linux-gnu
+PREFIX ?= /usr
+TARGET_ARCH ?= $(shell dpkg --print-architecture 2>/dev/null || uname -m)
+
+ifeq ($(TARGET_ARCH),aarch64)
+ARCH_TAG := aarch64
+else ifeq ($(TARGET_ARCH),arm64)
+ARCH_TAG := aarch64
+else ifeq ($(TARGET_ARCH),armhf)
+ARCH_TAG := armhf
+else ifeq ($(TARGET_ARCH),armv7l)
+ARCH_TAG := armhf
+else ifeq ($(TARGET_ARCH),x86_64)
+ARCH_TAG := x86_64
+else ifeq ($(TARGET_ARCH),amd64)
+ARCH_TAG := x86_64
+else
+ARCH_TAG := x86_64
+endif
+
+ifeq ($(ARCH_TAG),aarch64)
+INSTALL ?= $(PREFIX)/lib/aarch64-linux-gnu
+else ifeq ($(ARCH_TAG),armhf)
+INSTALL ?= $(PREFIX)/lib/arm-linux-gnueabihf
+else
+INSTALL ?= $(PREFIX)/lib/x86_64-linux-gnu
+endif
+
+JSON_INSTALL ?= $(PREFIX)/share/vulkan/implicit_layer.d
+JSON_TEMPLATE := manifests/libbcn_layer.$(ARCH_TAG).json.in
+JSON_NAME := libbcn_layer.$(ARCH_TAG).json
+JSON_BUILD := build/$(JSON_NAME)
 
 SOURCES := src/bcn_layer.cpp \
 		   src/image.cpp \
@@ -48,6 +75,10 @@ OUTPUT := libbcn_layer.so
 
 all : $(OUTPUT)
 
+$(JSON_BUILD) : $(JSON_TEMPLATE)
+	mkdir -p build
+	sed "s|@LIBRARY_PATH@|$(INSTALL)/$(OUTPUT)|g" $< > $@
+
 src/%.spv : src/%.comp
 	glslc $< -o $@
 
@@ -57,15 +88,25 @@ src/%_spv.h : src/%.spv
 $(OUTPUT) : $(SOURCES) $(SPIRV_HEADERS) $(HEADERS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(SOURCES) -o $(OUTPUT)
 
-.PHONY: clean install
+.PHONY: clean install install-aarch64 install-armhf install-x86_64
 
-install: $(OUTPUT)
+install: $(OUTPUT) $(JSON_BUILD)
 	install -d $(INSTALL)
-	install -m 755 $(OUTPUT) $(INSTALL)
+	install -m 755 $(OUTPUT) $(INSTALL)/$(OUTPUT)
 	install -d $(JSON_INSTALL)
-	install -m 755 $(JSON) $(JSON_INSTALL)
+	install -m 644 $(JSON_BUILD) $(JSON_INSTALL)/$(JSON_NAME)
+
+install-aarch64:
+	$(MAKE) install TARGET_ARCH=aarch64
+
+install-armhf:
+	$(MAKE) install TARGET_ARCH=armhf
+
+install-x86_64:
+	$(MAKE) install TARGET_ARCH=x86_64
 
 clean:
 	rm -rf $(OUTPUT)
 	rm -rf $(SPIRV_SHADERS)
 	rm -rf $(SPIRV_HEADERS)
+	rm -rf build
